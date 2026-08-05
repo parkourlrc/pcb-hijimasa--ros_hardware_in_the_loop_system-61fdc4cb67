@@ -154,27 +154,55 @@ Livox・Velodyne・OusterがUDPなのに対し、YVT-35LXは**TCPの1セッシ�
 制御と計測を多重化**する。このためポート増設もマルチキャストも不要で、
 ループバック（`device_ip=host_ip=127.0.0.1`）だけでE2Eが完結する。
 
-被試験ドライバは北陽電機公式の`urg3d_node2`。他の被試験ドライバと
-同様に本リポジトリには同梱しないので、colconワークスペースへ各自で
-cloneする。`urg3d_library`をサブモジュールに持つので`--recursive`が必要。
-ビルドには`ros-<distro>-laser-proc`が必要（Dockerfile反映済み）。
+被試験ドライバは北陽電機公式の`urg3d_node2`。livox/witmotionと同様、
+dockerイメージ側で`~/colcon_ws/src`へ事前cloneしてある
+(`urg3d_library`をサブモジュールに持つため`--recursive`)。ビルド依存の
+`ros-<distro>-laser-proc`と`ros-<distro>-diagnostic-updater`もイメージに
+入っている。
+
+#### docker環境の立ち上げ（ハードウェア不要、これだけで完結）
+
+ループバックで完結するので、2コンテナのdocker composeは不要。単一
+コンテナの`launch_docker.sh`で足りる。
 
 ```bash
-cd ~/colcon_ws/src
-git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2
-cd ~/colcon_ws && colcon build --packages-up-to \
-  hils_bridge_lidar_hokuyo_yvt35lx urg3d_node2 && source install/setup.bash
+# 1. イメージをビルド（初回のみ。urg3d_node2/laser_procを含む）
+bash docker/build_docker_image.sh
+
+# 2. コンテナに入る（--net=host、ros2_hils_bridgeがsrcにマウントされる）
+bash docker/launch_docker.sh
+
+# 3. コンテナ内でビルド
+cd ~/colcon_ws
+colcon build --packages-up-to hils_bringup \
+  hils_bridge_lidar_hokuyo_yvt35lx urg3d_node2
+source install/setup.bash
+
+# 4. E2E実行（終了コード0 = 全期待条件PASS）
+bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh
 ```
 
-#### ハードウェア不要のワンコマンドE2E（推奨）
+イメージを更新した場合(`laser_proc`や`urg3d_node2`の追加など)は
+手順1のビルドをやり直すこと。ホスト側にROSを入れて動かす場合は
+`git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2`を
+`~/colcon_ws/src`へ置けば同じ手順で動く。
+
+#### E2Eのオプション
 
 ```bash
-bash ros2_hils_bridge/tools/run_yvt35lx_e2e.sh
 # 既定シナリオ: yvt35lx_blackout_001（計測ストリーム3秒停止→復帰）
 # 点群源は合成10m壁。実bagを使う場合:
-#   E2E_BAG=<bagディレクトリ> E2E_BAG_TOPIC=/livox/lidar bash ...
-# 別シナリオ: E2E_SCENARIO=yvt35lx_stream_fault_001 bash ...
+E2E_BAG=<bagディレクトリ> E2E_BAG_TOPIC=/livox/lidar \
+  bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh
+# 別シナリオ:
+E2E_SCENARIO=yvt35lx_stream_fault_001 \
+  bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh
+# レポート出力先:
+E2E_REPORT_DIR=/tmp/reports bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh
 ```
+
+他E2Eの残留ノードと衝突しないよう、このスクリプトは専用の
+`ROS_DOMAIN_ID=71`で動く(`E2E_DOMAIN_ID`で変更可。方針書22.5節)。
 
 #### 手動起動（1台PC内、ループバック）
 

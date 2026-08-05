@@ -69,7 +69,7 @@ firmware/rp2040_<sensor_type>_<protocol_or_vendor_series>/
 | IMU (Witmotion WT901) | FT234X x 2 | hils_bridge_imu_witmotion_wt901 | 不要 | 実装済・**動作確認済**[^witmotion-note] |
 
 [^ouster-note]: Ouster はエミュレータ側で HTTP REST API (port 80) を提供するため Docker では `sysctls: net.ipv4.ip_unprivileged_port_start=80` が必要。詳細は [docs/hils_verification_guide.md](docs/hils_verification_guide.md#13-ouster-os1) を参照。
-[^yvt-note]: YVT-35LX エミュレータは VSSP 2.1 を TCP で提供する（制御と計測を 1 ソケットに多重化）ため、ループバック E2E では NIC の増設が不要。`bash ros2_hils_bridge/tools/run_yvt35lx_e2e.sh` で実ドライバ `urg3d_node2` を駆動する。他の被試験ドライバと同様に本リポジトリには同梱しないので、colcon ワークスペースへ各自で clone すること（`git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2`、ビルドに `ros-<distro>-laser-proc` が必要）。この回帰でドライバ側の欠陥（VSSP ストリームのバイト破損で `urg3d_node2` が segfault）も判明しており、[docs/fault_injection_implementation_policy.md](docs/fault_injection_implementation_policy.md) 22.5 節に記録している。
+[^yvt-note]: YVT-35LX エミュレータは VSSP 2.1 を TCP で提供する（制御と計測を 1 ソケットに多重化）ため、ループバック E2E では NIC の増設が不要。`bash ros2_hils_bridge/tools/run_yvt35lx_e2e.sh` で実ドライバ `urg3d_node2` を駆動する。他の被試験ドライバと同様に本リポジトリには同梱していないが、docker イメージが `livox_ros_driver2` や `witmotion_ros` と同じくワークスペースへ clone する。ホスト側で動かす場合は `git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2` を自分の colcon ワークスペースへ置く（ビルドに `ros-<distro>-laser-proc` と `ros-<distro>-diagnostic-updater` が必要）。この回帰でドライバ側の欠陥（VSSP ストリームのバイト破損で `urg3d_node2` が segfault）も判明しており、[docs/fault_injection_implementation_policy.md](docs/fault_injection_implementation_policy.md) 22.5 節に記録している。
 [^witmotion-note]: IMU エミュレータは WT901 標準の 4 種パケット (0x51 加速度 / 0x52 角速度 / 0x53 オイラー / 0x59 クォータニオン) を出力するため、`witmotion_ros` (ElettraSciComp) のデフォルト `use_native_orientation: true` のまま動作する。ドライバビルドには `libqt5serialport5-dev` が必要（Dockerfile 反映済）。詳細は [docs/hils_verification_guide.md](docs/hils_verification_guide.md#22-シリアルimu-witmotion-wt901) を参照。
 
 ### 方面 B: マイコン開発者向け（RP2040 ファームウェア）
@@ -104,6 +104,102 @@ mkdir build && cd build
 cmake .. -DPICO_SDK_PATH=~/pico-sdk
 make -j$(nproc)
 # build/rp2040_camera_uvc.uf2 を BOOTSEL モードの Pico にコピー
+```
+
+## 正常系の確認
+
+どのエミュレータも確認の型は同じで、シミュレーション側からセンサデータを
+与え、実機側で**ベンダ純正の実ドライバ**を動かし、そのドライバ自身の
+トピックを見る。配線・IP・コンテナ構成は
+[動作確認手順書](docs/hils_verification_guide.md)にあるので、ここでは
+確認そのものだけを示す。
+
+| デバイス | エミュレータへの入力 | ドライバ側で確認するもの | 期待値 |
+|---------|-------------------|---------------------|-------|
+| Livox Mid-360 | `PointCloud2`（rosbag またはシミュレータ） | `livox_ros_driver2` → `/livox/lidar` | 約 10 Hz |
+| Velodyne VLP-16 | `PointCloud2` | `velodyne_driver` + `velodyne_pointcloud` → `/velodyne_points` | 約 10 Hz |
+| Ouster OS1 | `PointCloud2`（+ `Imu`） | `ouster_ros` → `/ouster/points` | 約 10 Hz |
+| Hokuyo YVT-35LX | `/sim_points` の `PointCloud2` | `urg3d_node2` → `/hokuyo_cloud2`、`/imu` | 約 10 Hz |
+| GPS (NMEA 0183) | `/gps/fix` の `NavSatFix`（+ `/gps/vel` の `TwistStamped`） | `nmea_navsat_driver` → `/fix`、`/vel` | 1 Hz、緯度経度が入力と一致 |
+| IMU (WT901) | `/imu/data` の `Imu` を 50 Hz | `witmotion_ros` → `/imu` | 約 25 Hz |
+| IMU (MPU-6050, I2C) | `/imu/data` の `Imu` | I2C マスターの `[STAT]` 行 | `WHO_AM_I=0x68`、`ACCEL_Z≈16384`（1 g） |
+| USB カメラ (UVC) | `/image_raw` の `Image` | `v4l2-ctl --list-devices` の後 `usb_cam` → `/image_raw` | 15 fps、MJPEG のみ |
+| RC サーボ PWM | 制御器がピンを駆動 | `/servo_pwm/pulses_us`、`/servo_pwm/joint_states` | 1500 us → 0 rad |
+| クワドラチャエンコーダ | `/joint_states` の `JointState` | ロジックアナライザで GPIO 6-9 | cpr=1000 で 1.57 rad → 約 250 カウント |
+
+### 数値での確認
+
+```bash
+ros2 topic hz /hokuyo_cloud2          # 配信レート
+ros2 topic echo --once /hokuyo_cloud2 --no-arr   # header・width・fields
+```
+
+### 目視での確認（LiDAR）
+
+点群は RViz が最も判断しやすい。ドライバのトピックが見える場所
+（＝ドライバを動かしている環境）で起動する。
+
+```bash
+rviz2
+# Global Options -> Fixed Frame: 点群のフレーム（下記）
+# Add -> By topic -> <トピック> -> PointCloud2
+# PointCloud2 -> Color Transformer: Intensity
+```
+
+Fixed Frame が点群のフレームと一致しないと何も表示されない。
+
+```bash
+ros2 topic echo --once --field header.frame_id /hokuyo_cloud2
+```
+
+`urg3d_node2` の既定は `hokuyo3d`（`frame_id` パラメータ）、手順書に
+記載の `velodyne_driver` 起動コマンドでは `velodyne`。
+
+コンテナから RViz を出す場合は X ソケットの受け渡しが要る。
+`docker/launch_docker.sh` は既にその設定をしているので:
+
+```bash
+bash docker/launch_docker.sh
+# コンテナ内:
+source /opt/ros/jazzy/setup.bash && source ~/colcon_ws/install/setup.bash && rviz2
+```
+
+自前のイメージを使う場合、本リポジトリのイメージは ENTRYPOINT が `bash`
+なのでコマンドはそれ経由で渡す（WSL/WSLg の例）:
+
+```bash
+docker run -it --rm --net=host \
+  -e DISPLAY -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir \
+  -v /tmp/.X11-unix:/tmp/.X11-unix -v /mnt/wslg:/mnt/wslg \
+  --entrypoint bash <イメージ> -lc 'source /opt/ros/jazzy/setup.bash && rviz2'
+```
+
+**YVT-35LX の点群の見方。** 平らな壁は面ではなく、離れた縦縞の集まりに
+見える。これは不具合ではなく走査パターンそのもので、36 本のラインが
+210° に 5.83° 間隔で並び、各ラインが 74 スポットを垂直に掃引するため、
+±27° を張る壁を横切るラインは約 9 本になる。床が放射状の弧になるのも
+同じ理由。1 スポットに 2 面が入る場合は近い方のエコーが残るので、床が
+手前にある範囲では壁が欠ける（実機と同じ挙動）。10 m の壁・−1.2 m の
+床・(4.0, 1.5) の直径 0.5 m の柱を入力すると、復元は x = 9.90 ± 0.08 m、
+z = −1.18 ± 0.01 m、柱中心 (3.79, 1.42) になる。残差はエミュレータの
+角度ビニングによるもの。
+
+### 自動合否判定
+
+LiDAR については、一連の起動から故障注入・試験オラクルによる判定までを
+1 コマンドで行う回帰も用意している（詳細は
+[動作確認手順書](docs/hils_verification_guide.md)と `ros2_hils_bridge/tools/`）。
+
+YVT-35LX はハードウェアも 2 コンテナ構成も不要なので、一連の流れを
+最も手軽に確認できる。
+
+```bash
+bash docker/build_docker_image.sh    # 初回のみ。urg3d_node2 を含むイメージ
+bash docker/launch_docker.sh
+# コンテナ内:
+cd ~/colcon_ws && colcon build --packages-up-to hils_bringup \
+  hils_bridge_lidar_hokuyo_yvt35lx urg3d_node2 && source install/setup.bash
+bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh   # 終了コード 0 = 全期待条件 PASS
 ```
 
 ## ドキュメント

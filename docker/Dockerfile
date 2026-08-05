@@ -107,7 +107,8 @@ WORKDIR /home/${USER}/colcon_ws
 # ── Pre-clone sensor drivers into workspace ──
 RUN mkdir -p src && \
     git clone https://github.com/Livox-SDK/livox_ros_driver2.git src/livox_ros_driver2 && \
-    git clone -b ros2 --recursive https://github.com/ElettraSciComp/witmotion_IMU_ros.git src/witmotion_ros
+    git clone -b ros2 --recursive https://github.com/ElettraSciComp/witmotion_IMU_ros.git src/witmotion_ros && \
+    git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2.git src/urg3d_node2
 
 RUN echo 'source /opt/ros/jazzy/setup.bash' >> ~/.bashrc && \
     echo '[ -f ~/colcon_ws/install/setup.bash ] && source ~/colcon_ws/install/setup.bash' >> ~/.bashrc

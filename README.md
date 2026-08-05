@@ -69,7 +69,7 @@ When adding a new emulator, decide the sensor type, then pick the standard proto
 | IMU (Witmotion WT901) | FT234X x 2 | hils_bridge_imu_witmotion_wt901 | N/A | Implemented, **verified**[^witmotion-note] |
 
 [^ouster-note]: For Ouster, the emulator exposes HTTP REST API on port 80, so Docker requires `sysctls: net.ipv4.ip_unprivileged_port_start=80`. See [docs/hils_verification_guide.md](docs/hils_verification_guide.md#13-ouster-os1) for details.
-[^yvt-note]: The YVT-35LX emulator speaks VSSP 2.1 over TCP (control and measurement multiplexed on one socket), so no extra NIC is needed for the loopback E2E: `bash ros2_hils_bridge/tools/run_yvt35lx_e2e.sh` drives the real `urg3d_node2`. Clone it into your colcon workspace yourself (`git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2`, needs `ros-<distro>-laser-proc`) — like every other device driver under test, it is not vendored here. That regression also surfaced a driver defect — byte corruption on the VSSP stream segfaults `urg3d_node2` — recorded in [docs/fault_injection_implementation_policy.md](docs/fault_injection_implementation_policy.md) section 22.5.
+[^yvt-note]: The YVT-35LX emulator speaks VSSP 2.1 over TCP (control and measurement multiplexed on one socket), so no extra NIC is needed for the loopback E2E: `bash ros2_hils_bridge/tools/run_yvt35lx_e2e.sh` drives the real `urg3d_node2`. Like every other driver under test it is not vendored in this repository; the docker image clones it into the workspace (as it already does for `livox_ros_driver2` and `witmotion_ros`), or you can `git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2` into your own colcon workspace (needs `ros-<distro>-laser-proc` and `ros-<distro>-diagnostic-updater`). That regression also surfaced a driver defect — byte corruption on the VSSP stream segfaults `urg3d_node2` — recorded in [docs/fault_injection_implementation_policy.md](docs/fault_injection_implementation_policy.md) section 22.5.
 [^witmotion-note]: The IMU emulator emits the four standard WT901 packets (0x51 Accel / 0x52 Gyro / 0x53 Euler / 0x59 Quaternion) so it works with `witmotion_ros` (ElettraSciComp) at default `use_native_orientation: true`. Driver build needs `libqt5serialport5-dev` (already in the Dockerfile). See [docs/hils_verification_guide.md](docs/hils_verification_guide.md#22-シリアルimu-witmotion-wt901) for setup details.
 
 ### Track B: Microcontroller developers (RP2040 firmware)
@@ -104,6 +104,104 @@ mkdir build && cd build
 cmake .. -DPICO_SDK_PATH=~/pico-sdk
 make -j$(nproc)
 # Copy build/rp2040_camera_uvc.uf2 to Pico in BOOTSEL mode
+```
+
+## Checking the normal path
+
+Every emulator is checked the same way: feed it sensor data on the
+simulation side, run the **real vendor driver** on the robot side, and
+confirm the driver's own topic. Wiring, IP addresses and container
+layout are in the [Verification Guide](docs/hils_verification_guide.md);
+what follows is the check itself.
+
+| Device | Feed the emulator | Check on the driver side | Expected |
+|--------|-------------------|--------------------------|----------|
+| Livox Mid-360 | `PointCloud2` (rosbag or simulator) | `livox_ros_driver2` → `/livox/lidar` | ~10 Hz |
+| Velodyne VLP-16 | `PointCloud2` | `velodyne_driver` + `velodyne_pointcloud` → `/velodyne_points` | ~10 Hz |
+| Ouster OS1 | `PointCloud2` (+ `Imu`) | `ouster_ros` → `/ouster/points` | ~10 Hz |
+| Hokuyo YVT-35LX | `PointCloud2` on `/sim_points` | `urg3d_node2` → `/hokuyo_cloud2`, `/imu` | ~10 Hz |
+| GPS (NMEA 0183) | `NavSatFix` on `/gps/fix` (+ `TwistStamped` on `/gps/vel`) | `nmea_navsat_driver` → `/fix`, `/vel` | 1 Hz, lat/lon match the input |
+| IMU (WT901) | `Imu` on `/imu/data` at 50 Hz | `witmotion_ros` → `/imu` | ~25 Hz |
+| IMU (MPU-6050, I2C) | `Imu` on `/imu/data` | I2C master's `[STAT]` lines | `WHO_AM_I=0x68`, `ACCEL_Z≈16384` (1 g) |
+| USB camera (UVC) | `Image` on `/image_raw` | `v4l2-ctl --list-devices`, then `usb_cam` → `/image_raw` | 15 fps, MJPEG only |
+| RC servo PWM | controller drives the pins | `/servo_pwm/pulses_us`, `/servo_pwm/joint_states` | 1500 us → 0 rad |
+| Quadrature encoder | `JointState` on `/joint_states` | logic analyser on GPIO 6-9 | 1.57 rad at cpr=1000 → ~250 counts |
+
+### Numeric check
+
+```bash
+ros2 topic hz /hokuyo_cloud2          # rate
+ros2 topic echo --once /hokuyo_cloud2 --no-arr   # header, width, fields
+```
+
+### Visual check (LiDAR)
+
+Point clouds are easiest to judge in RViz. Run it wherever the driver
+runs, so it sees the driver's topic:
+
+```bash
+rviz2
+# Global Options -> Fixed Frame: the cloud's frame (see below)
+# Add -> By topic -> <topic> -> PointCloud2
+# PointCloud2 -> Color Transformer: Intensity
+```
+
+The fixed frame must match the cloud, otherwise RViz shows nothing:
+
+```bash
+ros2 topic echo --once --field header.frame_id /hokuyo_cloud2
+```
+
+`urg3d_node2` uses `hokuyo3d` by default (`frame_id` parameter) and the
+documented `velodyne_driver` command uses `velodyne`.
+
+Running RViz from a container needs the X socket passed in.
+`docker/launch_docker.sh` already does that, so:
+
+```bash
+bash docker/launch_docker.sh
+# inside the container:
+source /opt/ros/jazzy/setup.bash && source ~/colcon_ws/install/setup.bash && rviz2
+```
+
+With your own image, note the images here use `bash` as their
+entrypoint, so the command goes through it (WSL/WSLg shown):
+
+```bash
+docker run -it --rm --net=host \
+  -e DISPLAY -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir \
+  -v /tmp/.X11-unix:/tmp/.X11-unix -v /mnt/wslg:/mnt/wslg \
+  --entrypoint bash <image> -lc 'source /opt/ros/jazzy/setup.bash && rviz2'
+```
+
+**Reading a YVT-35LX cloud.** A flat wall appears as a set of separate
+vertical stripes, not a filled surface. That is the sensor's scan
+pattern, not a defect: 36 lines are spread over 210° (5.83° apart) and
+each line sweeps 74 spots vertically, so a wall spanning ±27° is
+crossed by about 9 lines. A floor shows up as radial arcs for the same
+reason. Where two surfaces fall in one spot the nearest echo wins, so a
+wall is clipped where the floor is closer — again as on the real
+sensor. Feeding a wall at 10 m, a floor at −1.2 m and a 0.5 m pillar at
+(4.0, 1.5) reconstructs as x = 9.90 ± 0.08 m, z = −1.18 ± 0.01 m and a
+centre of (3.79, 1.42); the residual is the emulator's angular binning.
+
+### Automated pass/fail
+
+For the LiDARs the normal path is also covered by one-command
+regressions that bring the whole chain up, inject faults and let the
+test oracle judge — see the [Verification
+Guide](docs/hils_verification_guide.md) and `ros2_hils_bridge/tools/`:
+
+The YVT-35LX one needs no hardware and no second container, so it is
+the quickest way to see the whole chain run:
+
+```bash
+bash docker/build_docker_image.sh    # once; the image carries urg3d_node2
+bash docker/launch_docker.sh
+# inside the container:
+cd ~/colcon_ws && colcon build --packages-up-to hils_bringup \
+  hils_bridge_lidar_hokuyo_yvt35lx urg3d_node2 && source install/setup.bash
+bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh   # exit 0 = all expectations pass
 ```
 
 ## Documentation
