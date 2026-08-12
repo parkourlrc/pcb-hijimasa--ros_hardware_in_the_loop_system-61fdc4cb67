@@ -136,8 +136,20 @@ ros2 topic echo --once /hokuyo_cloud2 --no-arr   # header, width, fields
 
 ### Visual check (LiDAR)
 
-Point clouds are easiest to judge in RViz. Run it wherever the driver
-runs, so it sees the driver's topic:
+For the YVT-35LX there is a demo script that brings the whole normal
+path up and leaves it running with RViz — unlike the E2E, which exits
+as soon as the oracle has judged:
+
+```bash
+bash ros2_hils_bridge/tools/run_yvt35lx_demo.sh   # Ctrl-C, or close RViz, to stop
+```
+
+It injects no faults; the banner it prints has a copy-paste command if
+you want to trigger one by hand while it runs. Because its scene is
+noise-free, it switches the emulator's sensor noise on (20 mm range
+sigma, 1 % dropout) — that noise is off by default so it cannot double
+up with a simulation that models its own. For the other sensors,
+or to set RViz up yourself:
 
 ```bash
 rviz2

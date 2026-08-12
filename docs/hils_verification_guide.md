@@ -187,6 +187,40 @@ bash src/ros2_hils_bridge/tools/run_yvt35lx_e2e.sh
 `git clone --recursive https://github.com/Hokuyo-aut/urg3d_node2`を
 `~/colcon_ws/src`へ置けば同じ手順で動く。
 
+#### 目視デモ（正常系を出しっぱなしにする）
+
+E2Eはオラクルが判定した時点で終了するので、観察用には別スクリプトを
+使う。故障注入は含まず、正常系を立ち上げてRVizで表示し続けるだけ。
+
+```bash
+bash src/ros2_hils_bridge/tools/run_yvt35lx_demo.sh
+# 停止: Ctrl-C か RVizを閉じる
+# DEMO_RVIZ=0 でRVizなし(ヘッドレス)、DEMO_BAG=<dir> で実bag、
+# DEMO_SCAN_HZ=<hz> で回転数、DEMO_DOMAIN_ID=<id> でドメイン変更
+```
+
+点群源は壁(10m)＋床(-1.2m)＋柱(4m前方)の内蔵シーンで、走査パターンの
+崩れが一目で分かるようにしてある。内蔵シーンにはノイズが無いので、
+デモではエミュレータ側のセンサノイズ(距離σ20mm、無反射1%)を有効にして
+実機に近い見え方にしている(`DEMO_NOISE_SIGMA=0 DEMO_DROPOUT=0`で無効)。
+
+**エミュレータのノイズは既定でオフ**。シミュレータ側が既にセンサノイズを
+モデル化している場合に二重で乗ってしまい、ドライバへの入力品質を
+実態より悪く見せてしまうため。パラメータは`range_noise_sigma_m`
+(距離方向のσ[m])、`dropout_probability`(無反射になる確率)、
+`noise_seed`(再現用)。値は`0`ではなく`0.0`と書くこと(ROSが`0`を整数と
+解釈しdouble型パラメータへの代入を拒否する)。故障を見たい場合は起動中に別シェルから
+注入する(コマンドは起動時のバナーに表示される。YAMLは1行のフロー形式で
+渡すこと。ros2 CLIは複数行の引数を潰すため)。
+
+```bash
+export ROS_DOMAIN_ID=72
+ros2 service call /hils_yvt35lx_emulator/inject_fault \
+  hils_bridge_interfaces/srv/InjectFault \
+  "{fault_yaml: '{fault_type: drop, target: data, duration_sec: 5.0, parameters: {probability: 1.0}}'}"
+# → RVizの点群が5秒止まり、自動で復帰する
+```
+
 #### E2Eのオプション
 
 ```bash
