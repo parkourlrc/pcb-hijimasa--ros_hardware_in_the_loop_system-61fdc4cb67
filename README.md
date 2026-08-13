@@ -119,7 +119,7 @@ what follows is the check itself.
 | Livox Mid-360 | `PointCloud2` (rosbag or simulator) | `livox_ros_driver2` → `/livox/lidar` | ~10 Hz |
 | Velodyne VLP-16 | `PointCloud2` | `velodyne_driver` + `velodyne_pointcloud` → `/velodyne_points` | ~10 Hz |
 | Ouster OS1 | `PointCloud2` (+ `Imu`) | `ouster_ros` → `/ouster/points` | ~10 Hz |
-| Hokuyo YVT-35LX | `PointCloud2` on `/sim_points` | `urg3d_node2` → `/hokuyo_cloud2`, `/imu` | ~10 Hz |
+| Hokuyo YVT-35LX | `PointCloud2` on `/sim_points` | `urg3d_node2` → `/hokuyo_cloud2`, `/imu` | 20 Hz, 2590 points/frame |
 | GPS (NMEA 0183) | `NavSatFix` on `/gps/fix` (+ `TwistStamped` on `/gps/vel`) | `nmea_navsat_driver` → `/fix`, `/vel` | 1 Hz, lat/lon match the input |
 | IMU (WT901) | `Imu` on `/imu/data` at 50 Hz | `witmotion_ros` → `/imu` | ~25 Hz |
 | IMU (MPU-6050, I2C) | `Imu` on `/imu/data` | I2C master's `[STAT]` lines | `WHO_AM_I=0x68`, `ACCEL_Z≈16384` (1 g) |
@@ -186,16 +186,19 @@ docker run -it --rm --net=host \
   --entrypoint bash <image> -lc 'source /opt/ros/jazzy/setup.bash && rviz2'
 ```
 
-**Reading a YVT-35LX cloud.** A flat wall appears as a set of separate
-vertical stripes, not a filled surface. That is the sensor's scan
-pattern, not a defect: 36 lines are spread over 210° (5.83° apart) and
-each line sweeps 74 spots vertically, so a wall spanning ±27° is
-crossed by about 9 lines. A floor shows up as radial arcs for the same
-reason. Where two surfaces fall in one spot the nearest echo wins, so a
-wall is clipped where the floor is closer — again as on the real
-sensor. Feeding a wall at 10 m, a floor at −1.2 m and a 0.5 m pillar at
-(4.0, 1.5) reconstructs as x = 9.90 ± 0.08 m, z = −1.18 ± 0.01 m and a
-centre of (3.79, 1.42); the residual is the emulator's angular binning.
+**Reading a YVT-35LX cloud.** A flat wall appears as a row of U-shaped
+traces, not a filled surface and not vertical stripes. That is the scan
+pattern: the mirror oscillates at 1200 Hz while the rangefinder samples
+at 88800 points/s, so one oscillation is 74 points — one VSSP line. A
+20 Hz revolution holds 60 oscillations, of which the 210°/360° inside
+the field of view are measured, giving 35 lines and 35 x 74 = 2590
+points per frame. Within a line the elevation traces one full period of
+a sine (middle → +35° → middle → −5° → middle) while the azimuth
+advances 6°, so the traces join into a continuous wave across the field
+of view. The sensor looks up rather than down: ±105° horizontal,
+−5°…+35° vertical. Feeding a 10 m wall, a 2.5 m ceiling and a 0.5 m
+pillar reconstructs across −105.0…+105.0° azimuth and −4.8…35.0°
+elevation.
 
 ### Automated pass/fail
 

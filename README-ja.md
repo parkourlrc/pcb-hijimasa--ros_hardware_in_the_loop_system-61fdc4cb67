@@ -119,7 +119,7 @@ make -j$(nproc)
 | Livox Mid-360 | `PointCloud2`（rosbag またはシミュレータ） | `livox_ros_driver2` → `/livox/lidar` | 約 10 Hz |
 | Velodyne VLP-16 | `PointCloud2` | `velodyne_driver` + `velodyne_pointcloud` → `/velodyne_points` | 約 10 Hz |
 | Ouster OS1 | `PointCloud2`（+ `Imu`） | `ouster_ros` → `/ouster/points` | 約 10 Hz |
-| Hokuyo YVT-35LX | `/sim_points` の `PointCloud2` | `urg3d_node2` → `/hokuyo_cloud2`、`/imu` | 約 10 Hz |
+| Hokuyo YVT-35LX | `/sim_points` の `PointCloud2` | `urg3d_node2` → `/hokuyo_cloud2`、`/imu` | 20 Hz、2590 点/フレーム |
 | GPS (NMEA 0183) | `/gps/fix` の `NavSatFix`（+ `/gps/vel` の `TwistStamped`） | `nmea_navsat_driver` → `/fix`、`/vel` | 1 Hz、緯度経度が入力と一致 |
 | IMU (WT901) | `/imu/data` の `Imu` を 50 Hz | `witmotion_ros` → `/imu` | 約 25 Hz |
 | IMU (MPU-6050, I2C) | `/imu/data` の `Imu` | I2C マスターの `[STAT]` 行 | `WHO_AM_I=0x68`、`ACCEL_Z≈16384`（1 g） |
@@ -185,15 +185,16 @@ docker run -it --rm --net=host \
   --entrypoint bash <イメージ> -lc 'source /opt/ros/jazzy/setup.bash && rviz2'
 ```
 
-**YVT-35LX の点群の見方。** 平らな壁は面ではなく、離れた縦縞の集まりに
-見える。これは不具合ではなく走査パターンそのもので、36 本のラインが
-210° に 5.83° 間隔で並び、各ラインが 74 スポットを垂直に掃引するため、
-±27° を張る壁を横切るラインは約 9 本になる。床が放射状の弧になるのも
-同じ理由。1 スポットに 2 面が入る場合は近い方のエコーが残るので、床が
-手前にある範囲では壁が欠ける（実機と同じ挙動）。10 m の壁・−1.2 m の
-床・(4.0, 1.5) の直径 0.5 m の柱を入力すると、復元は x = 9.90 ± 0.08 m、
-z = −1.18 ± 0.01 m、柱中心 (3.79, 1.42) になる。残差はエミュレータの
-角度ビニングによるもの。
+**YVT-35LX の点群の見方。** 平らな壁は面ではなく、U 字の軌跡が並んで
+見える。これは不具合ではなく走査パターンそのもの。ミラーが 1200 Hz で
+振動し測距が 88800 点/秒なので 1 振動 = 74 点 = VSSP の 1 ライン。
+1 回転（20 Hz）あたり 60 振動のうち、視野 210°/360° に入る 35 本が
+計測され 35 × 74 = 2590 点になる。1 ライン内では仰角が正弦 1 周期
+（中央→+35°→中央→−5°→中央）を描き、その間に方位が 6° 進むため、
+縦長の正弦が視野全体に連なる。視野は水平 ±105°、垂直 −5〜+35° で、
+下ではなく上を向いている。10 m の壁・2.5 m の天井・直径 0.5 m の柱を
+入力したデモでは、方位 −105.0〜+105.0°、仰角 −4.8〜35.0° の点群が
+復元される。
 
 ### 自動合否判定
 
